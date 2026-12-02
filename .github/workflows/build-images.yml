@@ -1,0 +1,55 @@
+name: Build and verify images
+on:
+  push:
+    paths:
+      - '.github/workflows/build-images.yml'
+      - 'todo_app/**'
+      - 'shorturl_app/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {context: todo_app, image: todo-service, port: 8000}
+          - {context: shorturl_app, image: shorturl-service, port: 8001}
+    env:
+      IMAGE: saralashvili2004/${{ matrix.image }}:latest
+      PORT: ${{ matrix.port }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build container
+        run: docker build -t "$IMAGE" ${{ matrix.context }}
+      - name: Check HTTP and SQLite persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          start() {
+            docker run -d --name service -p "127.0.0.1:$PORT:80" -v testdata:/app/data "$IMAGE"
+            curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "http://localhost:$PORT/docs" >/dev/null
+          }
+          base="http://localhost:$PORT"
+          start
+          if [ "$PORT" = 8000 ]; then
+            id=$(curl -fsS --json '{"title":"Persistence check"}' "$base/items" | jq -er .id)
+          else
+            id=$(curl -fsS --json '{"url":"https://example.org/test"}' "$base/shorten" | jq -er .short_id)
+          fi
+          docker rm -f service
+          start
+          if [ "$PORT" = 8000 ]; then
+            curl -fsS "$base/items/$id" | jq -e '.title == "Persistence check"'
+          else
+            curl -fsS "$base/stats/$id" | jq -e '.full_url == "https://example.org/test"'
+            test "$(curl -s -o /dev/null -w '%{redirect_url}' "$base/$id")" = https://example.org/test
+          fi
+      - name: Export verified image
+        run: docker save -o image.tar "$IMAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.image }}
+          path: image.tar
+          retention-days: 7
